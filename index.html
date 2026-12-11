@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Interval Chime</title>
+<meta name="description" content="Plays a chime every 150 seconds, even with your screen off.">
+<meta name="theme-color" content="#eef1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121815" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<style>
+/* Layout: one centered column — a brass dial counts down to the next chime, controls below. */
+:root{
+  --bg:#eef1ec; --surface:#e2e7df; --fg:#1c2622; --muted:#5d6b64; --track:#cfd7cd;
+  --brass:#b07a1e; --on-brass:#fffaf0;
+  --mono:"Roboto Mono","Droid Sans Mono",ui-monospace,Menlo,monospace;
+  --sans:Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#121815; --surface:#1b2420; --fg:#e8ede9; --muted:#93a29a; --track:#26312c;
+  --brass:#d9a54a; --on-brass:#1a1408; color-scheme:dark}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.app{max-width:420px;margin:0 auto;min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;padding-block:24px}
+.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.dial{position:relative;width:min(74vw,300px);aspect-ratio:1;max-width:100%}
+.dial svg{width:100%;height:100%;transform:rotate(-90deg)}
+.track{fill:none;stroke:var(--track);stroke-width:10}
+.prog{fill:none;stroke:var(--brass);stroke-width:10;stroke-linecap:round;transition:stroke-dashoffset .25s linear}
+.readout{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.time{font-family:var(--mono);font-weight:300;font-size:clamp(48px,16vw,68px);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.sub{font-size:13px;color:var(--muted)}
+.dial.ring{animation:pulse .9s ease-out}
+@keyframes pulse{0%{transform:scale(1)}20%{transform:scale(1.04)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.dial.ring{animation:none}.prog{transition:none}}
+.row{display:flex;gap:10px;width:100%}
+button{font:600 16px var(--sans);border:0;border-radius:14px;padding:16px;cursor:pointer;flex:1;color:var(--fg)}
+button:active{filter:brightness(.92)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
+.primary{background:var(--brass);color:var(--on-brass)}
+.ghost{background:var(--surface)}
+.settings{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{background:var(--surface);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.field.wide{grid-column:1/-1}
+.field label{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.field input,.field select{font:500 17px var(--mono);background:transparent;border:0;color:var(--fg);width:100%;padding:0;outline:none}
+.field select option{background:var(--surface);color:var(--fg)}
+.field input[type=range]{accent-color:var(--brass);padding:6px 0}
+.small{flex:none;padding:10px 18px;font-size:14px}
+.install{width:100%;background:var(--surface);border-radius:14px;padding:12px 14px;display:flex;gap:12px;align-items:center;font-size:13px;line-height:1.4;color:var(--muted)}
+.install b{color:var(--fg);font-weight:600}
+.install button{flex:none;padding:10px 16px;font-size:14px}
+.note{font-size:12.5px;color:var(--muted);text-align:center;max-width:36ch;line-height:1.5;margin:0}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="eyebrow">Chime every <span id="lblInt">2:30</span></div>
+
+  <div class="dial" id="dial">
+    <svg viewBox="0 0 120 120" aria-hidden="true">
+      <circle class="track" cx="60" cy="60" r="52"/>
+      <circle class="prog" id="prog" cx="60" cy="60" r="52"/>
+    </svg>
+    <div class="readout">
+      <div class="time" id="time">2:30</div>
+      <div class="sub" id="sub">Ready</div>
+    </div>
+  </div>
+
+  <div class="row">
+    <button class="primary" id="start">Start</button>
+    <button class="ghost" id="reset">Reset</button>
+  </div>
+
+  <div class="settings">
+    <div class="field">
+      <label for="interval">Interval (sec)</label>
+      <input id="interval" type="number" min="10" max="600" step="5" value="150" inputmode="numeric">
+    </div>
+    <div class="field">
+      <label for="sound">Sound</label>
+      <select id="sound">
+        <option value="bell">Bell</option>
+        <option value="beep">Beep ×2</option>
+        <option value="bowl">Singing bowl</option>
+      </select>
+    </div>
+    <div class="field wide">
+      <label for="vol">Volume</label>
+      <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8">
+    </div>
+  </div>
+
+  <div class="install" id="installBox" hidden>
+    <span><b>Install as an app.</b> Adds Interval Chime to your home screen with its own icon. It works offline.</span>
+    <button class="primary" id="installBtn">Install</button>
+  </div>
+
+  <button class="ghost small" id="test">Test sound</button>
+  <p class="note">Keeps chiming with the screen off. A media notification lets you pause it. Music from other apps pauses while it runs.</p>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const RATE=16000, C=2*Math.PI*52;
+$('prog').style.strokeDasharray=C;
+
+/* ---------- sound synthesis (same chimes as the native app) ---------- */
+function tone(buf,freq,start,dur,gain,square){
+  const s0=Math.round(start*RATE), n=Math.round(dur*RATE), attack=0.01, k=Math.log(0.0001)/(dur-attack);
+  for(let i=0;i<n&&s0+i<buf.length;i++){
+    const t=i/RATE, env=t<attack?t/attack:Math.exp(k*(t-attack)), ph=2*Math.PI*freq*t;
+    const w=square?(Math.sin(ph)+Math.sin(3*ph)/3+Math.sin(5*ph)/5)*0.8:Math.sin(ph);
+    buf[s0+i]+=w*env*gain;
+  }
+}
+const CHIME_LEN={bell:2.3,beep:0.55,bowl:4.1};
+function chimeInto(buf,kind){
+  if(kind==='beep'){tone(buf,880,0,0.18,0.5,true);tone(buf,880,0.28,0.18,0.5,true);}
+  else if(kind==='bowl'){[[220,1],[440.5,.5],[661,.3],[1188,.12]].forEach(([f,m])=>tone(buf,f,0,4,0.45*m));}
+  else{[[660,1],[1320,.5],[1980,.25],[2640,.12]].forEach(([f,m])=>tone(buf,f,0,2.2,0.5*m));tone(buf,990,0.35,1.8,0.35);}
+}
+/* A WAV `seconds` long: the chime starts at 0, then silence until the loop repeats. */
+function wavUrl(kind,seconds){
+  const n=Math.round(seconds*RATE), buf=new Float32Array(n);
+  chimeInto(buf,kind);
+  let peak=0; for(let i=0;i<Math.min(n,RATE*5);i++)peak=Math.max(peak,Math.abs(buf[i]));
+  const sc=peak?0.92/peak:0, ab=new ArrayBuffer(44+n*2), v=new DataView(ab);
+  const str=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
+  str(0,'RIFF');v.setUint32(4,36+n*2,true);str(8,'WAVE');str(12,'fmt ');v.setUint32(16,16,true);
+  v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,RATE,true);v.setUint32(28,RATE*2,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++)v.setInt16(44+i*2,Math.max(-32767,Math.min(32767,Math.round(buf[i]*sc*32767))),true);
+  return URL.createObjectURL(new Blob([ab],{type:'audio/wav'}));
+}
+
+/* ---------- settings ---------- */
+try{const s=JSON.parse(localStorage.getItem('chime')||'{}');
+  if(s.interval)$('interval').value=s.interval; if(s.sound)$('sound').value=s.sound; if(s.vol!=null)$('vol').value=s.vol;}catch(e){}
+function save(){try{localStorage.setItem('chime',JSON.stringify({interval:$('interval').value,sound:$('sound').value,vol:$('vol').value}))}catch(e){}}
+const fmt=s=>{s=Math.max(0,Math.ceil(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+let L=150;
+function readInterval(){let v=parseInt($('interval').value,10);if(!(v>=10))v=10;if(v>600)v=600;$('interval').value=v;L=v;$('lblInt').textContent=fmt(v);}
+
+/* ---------- player: a looping track IS the timer ---------- */
+const audio=new Audio(); audio.loop=true; audio.preload='auto';
+let url=null, built='', started=false, playing=false;
+let ringsBase=0, playedMs=0, playSince=0, lastRings=0;
+
+function build(){
+  const key=$('sound').value+'|'+L;
+  if(key===built&&url)return false;
+  const t=audio.currentTime||0, old=url;
+  url=wavUrl($('sound').value,L); built=key;
+  audio.src=url;
+  if(old)URL.revokeObjectURL(old);
+  return t;
+}
+function elapsed(){return playedMs+(playing?Date.now()-playSince:0)}
+function rings(){return ringsBase+Math.floor(elapsed()/1000/L)}
+function setMeta(){
+  if(!('mediaSession' in navigator))return;
+  try{
+    navigator.mediaSession.metadata=new MediaMetadata({title:'Interval Chime',artist:'Chime every '+fmt(L),
+      artwork:[{src:'icons/icon-512.png',sizes:'512x512',type:'image/png'}]});
+    navigator.mediaSession.playbackState=playing?'playing':'paused';
+    if(playing&&navigator.mediaSession.setPositionState)
+      navigator.mediaSession.setPositionState({duration:L,playbackRate:1,position:Math.min(L,audio.currentTime||0)});
+  }catch(e){}
+}
+async function play(){
+  audio.volume=parseFloat($('vol').value)||0;
+  try{await audio.play();}catch(e){$('sub').textContent='Tap Start again to allow sound';return;}
+  playing=true;playSince=Date.now();setMeta();draw();
+}
+function pause(){
+  if(!playing)return;
+  playedMs+=Date.now()-playSince;playing=false;audio.pause();setMeta();draw();
+}
+async function startFresh(){
+  readInterval();build();
+  ringsBase=0;playedMs=0;lastRings=0;started=true;
+  audio.currentTime=0;
+  audio.muted=true;                         // the track opens with a chime; silence that first one
+  await play();
+  setTimeout(()=>{audio.muted=false},(CHIME_LEN[$('sound').value]+0.3)*1000);
+}
+audio.addEventListener('timeupdate',()=>{ if(audio.muted&&audio.currentTime>CHIME_LEN[$('sound').value]+0.2)audio.muted=false; });
+
+/* Rebuild the track after a setting change, keeping the countdown where it was. */
+async function rebuildKeepPhase(resetPhase){
+  const wasPlaying=playing, pos=audio.currentTime||0;
+  if(playing){playedMs+=Date.now()-playSince;playSince=Date.now();}
+  if(resetPhase){ringsBase=rings();playedMs=0;}
+  build();
+  await new Promise(r=>audio.addEventListener('loadedmetadata',r,{once:true}));
+  audio.currentTime=resetPhase?0:Math.min(pos,L-0.01);
+  if(resetPhase){audio.muted=true;setTimeout(()=>{audio.muted=false},(CHIME_LEN[$('sound').value]+0.3)*1000);}
+  if(wasPlaying){try{await audio.play()}catch(e){}}
+  setMeta();
+}
+
+$('start').onclick=()=>{ if(playing)pause(); else if(started)play(); else startFresh(); };
+$('reset').onclick=()=>{ audio.pause();playing=false;started=false;ringsBase=0;playedMs=0;lastRings=0;audio.currentTime=0;setMeta();draw(); };
+$('interval').addEventListener('change',()=>{readInterval();save();if(started)rebuildKeepPhase(true);else draw();});
+$('sound').addEventListener('change',()=>{save();if(started)rebuildKeepPhase(false);});
+$('vol').addEventListener('input',()=>{audio.volume=parseFloat($('vol').value)||0;save();});
+
+const tester=new Audio(); let testUrl=null;
+$('test').onclick=()=>{
+  if(testUrl)URL.revokeObjectURL(testUrl);
+  testUrl=wavUrl($('sound').value,CHIME_LEN[$('sound').value]+0.2);
+  tester.src=testUrl;tester.volume=parseFloat($('vol').value)||0;tester.play().catch(()=>{});
+};
+
+if('mediaSession' in navigator){
+  try{
+    navigator.mediaSession.setActionHandler('play',()=>{started?play():startFresh()});
+    navigator.mediaSession.setActionHandler('pause',pause);
+    navigator.mediaSession.setActionHandler('stop',()=>$('reset').click());
+  }catch(e){}
+}
+audio.addEventListener('pause',()=>{ if(playing){playedMs+=Date.now()-playSince;playing=false;setMeta();draw();} });
+audio.addEventListener('play',()=>{ if(!playing&&started){playing=true;playSince=Date.now();setMeta();draw();} });
+
+/* ---------- display ---------- */
+function draw(){
+  const left=started?Math.max(0,L-(audio.currentTime||0)):L;
+  $('time').textContent=fmt(left);
+  $('prog').style.strokeDashoffset=C*(1-Math.max(0,Math.min(1,left/L)));
+  const r=started?rings():0;
+  $('start').textContent=playing?'Pause':(started?'Resume':'Start');
+  $('sub').textContent=playing?(r?`Chimed ${r}×`:'Running'):(started?`Paused · ${r} chime${r===1?'':'s'}`:'Ready');
+  if(r>lastRings){const d=$('dial');d.classList.remove('ring');void d.offsetWidth;d.classList.add('ring');}
+  lastRings=r;
+}
+setInterval(draw,250);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)draw();});
+
+/* ---------- install as app ---------- */
+let deferred=null;
+const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;if(!standalone)$('installBox').hidden=false;});
+$('installBtn').onclick=async()=>{if(!deferred)return;deferred.prompt();await deferred.userChoice.catch(()=>{});deferred=null;$('installBox').hidden=true;};
+window.addEventListener('appinstalled',()=>{$('installBox').hidden=true;});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+readInterval();draw();
+</script>
+</body>
+</html>
