@@ -87,6 +87,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
     <div class="field">
       <label for="sound">Sound</label>
       <select id="sound">
+        <option value="alarm">Alarm (loudest)</option>
         <option value="bell">Bell</option>
         <option value="beep">Beep ×2</option>
         <option value="bowl">Singing bowl</option>
@@ -94,7 +95,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
     </div>
     <div class="field wide">
       <label for="vol">Volume</label>
-      <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8">
+      <input id="vol" type="range" min="0" max="1" step="0.05" value="1">
     </div>
   </div>
 
@@ -104,35 +105,59 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
   </div>
 
   <button class="ghost small" id="test">Test sound</button>
-  <p class="note">Keeps chiming with the screen off. A media notification lets you pause it. Music from other apps pauses while it runs.</p>
+  <p class="note">For the loudest sound, turn your phone's media volume all the way up. Keeps chiming with the screen off, and a media notification lets you pause it.</p>
 </div>
 
 <script>
 const $=id=>document.getElementById(id);
-const RATE=16000, C=2*Math.PI*52;
+const RATE=22050, C=2*Math.PI*52;
 $('prog').style.strokeDasharray=C;
 
-/* ---------- sound synthesis (same chimes as the native app) ---------- */
+/* ---------- sound synthesis: tuned for maximum loudness on phone speakers ---------- */
+/* Odd harmonics up to the Nyquist limit give a bright, square-ish wave without aliasing. */
+function wave(ph,freq,square){
+  if(!square)return Math.sin(ph);
+  let s=0;for(let h=1;h*freq<RATE*0.45;h+=2)s+=Math.sin(h*ph)/h;return s;
+}
+/* A struck tone: 10 ms attack, exponential decay. */
 function tone(buf,freq,start,dur,gain,square){
   const s0=Math.round(start*RATE), n=Math.round(dur*RATE), attack=0.01, k=Math.log(0.0001)/(dur-attack);
   for(let i=0;i<n&&s0+i<buf.length;i++){
-    const t=i/RATE, env=t<attack?t/attack:Math.exp(k*(t-attack)), ph=2*Math.PI*freq*t;
-    const w=square?(Math.sin(ph)+Math.sin(3*ph)/3+Math.sin(5*ph)/5)*0.8:Math.sin(ph);
-    buf[s0+i]+=w*env*gain;
+    const t=i/RATE, env=t<attack?t/attack:Math.exp(k*(t-attack));
+    buf[s0+i]+=wave(2*Math.PI*freq*t,freq,square)*env*gain;
   }
 }
-const CHIME_LEN={bell:2.3,beep:0.55,bowl:4.1};
-function chimeInto(buf,kind){
-  if(kind==='beep'){tone(buf,880,0,0.18,0.5,true);tone(buf,880,0.28,0.18,0.5,true);}
-  else if(kind==='bowl'){[[220,1],[440.5,.5],[661,.3],[1188,.12]].forEach(([f,m])=>tone(buf,f,0,4,0.45*m));}
-  else{[[660,1],[1320,.5],[1980,.25],[2640,.12]].forEach(([f,m])=>tone(buf,f,0,2.2,0.5*m));tone(buf,990,0.35,1.8,0.35);}
+/* A flat-loudness burst (alarm beeps): 4 ms fade in/out, full level in between. */
+function burst(buf,freq,start,dur,gain){
+  const s0=Math.round(start*RATE), n=Math.round(dur*RATE), f=Math.round(0.004*RATE);
+  for(let i=0;i<n&&s0+i<buf.length;i++){
+    const env=Math.min(1,i/f,(n-i)/f);
+    buf[s0+i]+=wave(2*Math.PI*freq*i/RATE,freq,true)*env*gain;
+  }
 }
-/* A WAV `seconds` long: the chime starts at 0, then silence until the loop repeats. */
+const CHIME_LEN={alarm:2.7,bell:3.4,beep:1.1,bowl:4.1};
+function chimeInto(buf,kind){
+  if(kind==='alarm'){            // 3 groups of 4 rapid beeps near 2.9 kHz, where hearing is most sensitive
+    for(let g=0;g<3;g++)for(let b=0;b<4;b++)burst(buf,2900,g*0.9+b*0.16,0.11,1);
+  }else if(kind==='beep'){       // 4 bright beeps
+    for(let b=0;b<4;b++)tone(buf,1200,b*0.27,0.2,1,true);
+  }else if(kind==='bowl'){       // pitched up an octave so phone speakers can reproduce it
+    [[440,1],[881,.6],[1322,.4],[2376,.25]].forEach(([f,m])=>tone(buf,f,0,4,m));
+  }else{                         // bell, struck twice
+    for(const s of [0,1.1])[[880,1],[1760,.55],[2640,.35],[3520,.2]].forEach(([f,m])=>tone(buf,f,s,2.3,m));
+    tone(buf,1320,0.35,2.2,0.5);
+  }
+}
+/* A WAV `seconds` long: the chime starts at 0, then silence until the loop repeats.
+   The chime is normalized and soft-clipped (tanh) so it sits at full scale and holds its loudness. */
 function wavUrl(kind,seconds){
   const n=Math.round(seconds*RATE), buf=new Float32Array(n);
   chimeInto(buf,kind);
-  let peak=0; for(let i=0;i<Math.min(n,RATE*5);i++)peak=Math.max(peak,Math.abs(buf[i]));
-  const sc=peak?0.92/peak:0, ab=new ArrayBuffer(44+n*2), v=new DataView(ab);
+  const m=Math.min(n,RATE*5); let peak=0;
+  for(let i=0;i<m;i++)peak=Math.max(peak,Math.abs(buf[i]));
+  const DRIVE=3, norm=Math.tanh(DRIVE);
+  if(peak)for(let i=0;i<m;i++)buf[i]=Math.tanh(DRIVE*buf[i]/peak)/norm;
+  const sc=0.995, ab=new ArrayBuffer(44+n*2), v=new DataView(ab);
   const str=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
   str(0,'RIFF');v.setUint32(4,36+n*2,true);str(8,'WAVE');str(12,'fmt ');v.setUint32(16,16,true);
   v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,RATE,true);v.setUint32(28,RATE*2,true);
@@ -143,8 +168,11 @@ function wavUrl(kind,seconds){
 
 /* ---------- settings ---------- */
 try{const s=JSON.parse(localStorage.getItem('chime')||'{}');
-  if(s.interval)$('interval').value=s.interval; if(s.sound)$('sound').value=s.sound; if(s.vol!=null)$('vol').value=s.vol;}catch(e){}
-function save(){try{localStorage.setItem('chime',JSON.stringify({interval:$('interval').value,sound:$('sound').value,vol:$('vol').value}))}catch(e){}}
+  if(s.interval)$('interval').value=s.interval;
+  if((s.v||1)>=2){ if(s.sound)$('sound').value=s.sound; if(s.vol!=null)$('vol').value=s.vol; }
+  // Settings saved before v2 move to the loudest sound at full volume.
+}catch(e){}
+function save(){try{localStorage.setItem('chime',JSON.stringify({v:2,interval:$('interval').value,sound:$('sound').value,vol:$('vol').value}))}catch(e){}}
 const fmt=s=>{s=Math.max(0,Math.ceil(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 let L=150;
 function readInterval(){let v=parseInt($('interval').value,10);if(!(v>=10))v=10;if(v>600)v=600;$('interval').value=v;L=v;$('lblInt').textContent=fmt(v);}
