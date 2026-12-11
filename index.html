@@ -87,9 +87,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
     <div class="field">
       <label for="sound">Sound</label>
       <select id="sound">
-        <option value="alarm">Alarm (loudest)</option>
-        <option value="bell">Bell</option>
-        <option value="beep">Beeps</option>
+        <option value="marimba">Marimba</option>
+        <option value="kalimba">Kalimba</option>
+        <option value="softbell">Soft bell</option>
+        <option value="doorbell">Ding-dong</option>
+        <option value="wood">Wood knock</option>
+        <option value="drops">Water drops</option>
+        <option value="pulse">Gentle pulse</option>
         <option value="bowl">Singing bowl</option>
       </select>
     </div>
@@ -105,7 +109,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
   </div>
 
   <button class="ghost small" id="test">Test sound</button>
-  <p class="note">For the loudest sound, turn your phone's media volume all the way up. Keeps chiming with the screen off, and a media notification lets you pause it.</p>
+  <p class="note">Soft, low-pitched reminder tones that stay clear at low volume. Keeps chiming with the screen off, and a media notification lets you pause it.</p>
 </div>
 
 <script>
@@ -113,52 +117,68 @@ const $=id=>document.getElementById(id);
 const RATE=22050, C=2*Math.PI*52;
 $('prog').style.strokeDasharray=C;
 
-/* ---------- sound synthesis: tuned for maximum loudness on phone speakers ---------- */
-/* Odd harmonics up to the Nyquist limit give a bright, square-ish wave without aliasing. */
-function wave(ph,freq,square){
-  if(!square)return Math.sin(ph);
-  let s=0;for(let h=1;h*freq<RATE*0.45;h+=2)s+=Math.sin(h*ph)/h;return s;
-}
-/* A struck tone: 10 ms attack, exponential decay. */
-function tone(buf,freq,start,dur,gain,square){
-  const s0=Math.round(start*RATE), n=Math.round(dur*RATE), attack=0.01, k=Math.log(0.0001)/(dur-attack);
-  for(let i=0;i<n&&s0+i<buf.length;i++){
-    const t=i/RATE, env=t<attack?t/attack:Math.exp(k*(t-attack));
-    buf[s0+i]+=wave(2*Math.PI*freq*t,freq,square)*env*gain;
+/* ---------- sound synthesis: soft reminder tones, all pitched low-to-mid (no shrill highs) ---------- */
+/* One struck note: a few sine partials, each with its own decay speed. Nothing above ~1.5 kHz. */
+function note(buf,f,start,dur,parts,gain){
+  const s0=Math.round(start*RATE), n=Math.round(dur*RATE), att=0.008;
+  for(const [r,g,d] of parts){
+    const k=Math.log(0.001)/(dur*d), w=2*Math.PI*f*r/RATE;
+    for(let i=0;i<n&&s0+i<buf.length;i++){
+      const t=i/RATE, env=(t<att?t/att:1)*Math.exp(k*t);
+      buf[s0+i]+=Math.sin(w*i)*env*g*gain;
+    }
   }
 }
-/* A flat-loudness burst (alarm beeps): 4 ms fade in/out, full level in between. */
-function burst(buf,freq,start,dur,gain){
-  const s0=Math.round(start*RATE), n=Math.round(dur*RATE), f=Math.round(0.004*RATE);
+/* A dropping or rising sine glide (knocks and drops). */
+function glide(buf,f0,f1,start,dur,gain,decay){
+  const s0=Math.round(start*RATE), n=Math.round(dur*RATE); let ph=0;
   for(let i=0;i<n&&s0+i<buf.length;i++){
-    const env=Math.min(1,i/f,(n-i)/f);
-    buf[s0+i]+=wave(2*Math.PI*freq*i/RATE,freq,true)*env*gain;
+    const t=i/n, f=f0+(f1-f0)*Math.min(1,t*4);
+    ph+=2*Math.PI*f/RATE;
+    buf[s0+i]+=Math.sin(ph)*Math.min(1,i/(0.004*RATE))*Math.exp(-decay*t)*gain;
   }
 }
-const CHIME_LEN={alarm:2.7,bell:3.4,beep:1.1,bowl:4.1};
+/* A slow swell and fade of one warm tone. */
+function swell(buf,f,start,dur,gain){
+  const s0=Math.round(start*RATE), n=Math.round(dur*RATE);
+  for(let i=0;i<n&&s0+i<buf.length;i++){
+    const t=i/n, e=Math.pow(Math.sin(Math.PI*t),2), x=2*Math.PI*f*i/RATE;
+    buf[s0+i]+=(Math.sin(x)+0.35*Math.sin(2*x)+0.12*Math.sin(3*x))*e*gain;
+  }
+}
+const SOUNDS=[
+  ['marimba','Marimba',1.5],['kalimba','Kalimba',2.2],['softbell','Soft bell',3.4],
+  ['doorbell','Ding-dong',2.6],['wood','Wood knock',1.2],['drops','Water drops',1.3],
+  ['pulse','Gentle pulse',2.4],['bowl','Singing bowl',4.2]
+];
+const CHIME_LEN=Object.fromEntries(SOUNDS.map(x=>[x[0],x[2]]));
 function chimeInto(buf,kind){
-  if(kind==='alarm'){            // 3 groups of 4 rapid beeps near 2.9 kHz, where hearing is most sensitive
-    for(let g=0;g<3;g++)for(let b=0;b<4;b++)burst(buf,2900,g*0.9+b*0.16,0.11,1);
-  }else if(kind==='beep'){       // 4 bright beeps
-    for(let b=0;b<4;b++)tone(buf,1200,b*0.27,0.2,1,true);
-  }else if(kind==='bowl'){       // pitched up an octave so phone speakers can reproduce it
-    [[440,1],[881,.6],[1322,.4],[2376,.25]].forEach(([f,m])=>tone(buf,f,0,4,m));
-  }else{                         // bell, struck twice
-    for(const s of [0,1.1])[[880,1],[1760,.55],[2640,.35],[3520,.2]].forEach(([f,m])=>tone(buf,f,s,2.3,m));
-    tone(buf,1320,0.35,2.2,0.5);
-  }
+  const M=[[1,1,1],[4,0.22,0.22]], K=[[1,1,1],[3,0.14,0.3]], B=[[1,1,1],[2,0.5,0.7],[3,0.28,0.5]];
+  if(kind==='kalimba'){[392,523.25,659.25,523.25].forEach((f,i)=>note(buf,f,i*0.3,1.3,K,1));}
+  else if(kind==='softbell'){note(buf,440,0,2.6,B,1);note(buf,440,1.1,2.2,B,0.8);}
+  else if(kind==='doorbell'){note(buf,659.25,0,1.3,B,1);note(buf,523.25,0.55,1.9,B,1);}
+  else if(kind==='wood'){[0,0.3,0.6].forEach(t=>{glide(buf,340,190,t,0.22,1,6);glide(buf,900,520,t,0.08,0.35,9);});}
+  else if(kind==='drops'){[0,0.42,0.7].forEach((t,i)=>glide(buf,330+i*60,720+i*90,t,0.3,1,5));}
+  else if(kind==='pulse'){[0,0.8].forEach(t=>swell(buf,330,t,0.75,1));}
+  else if(kind==='bowl'){note(buf,261.63,0,4,[[1,1,1],[1.006,0.8,1],[2.4,0.3,0.6],[3.9,0.14,0.4]],1);}
+  else{[523.25,659.25,783.99].forEach((f,i)=>note(buf,f,i*0.22,0.95,M,1));}   // marimba
 }
 /* A WAV `seconds` long: the chime starts at 0, then silence until the loop repeats.
-   The chime is normalized and soft-clipped (tanh) so it sits at full scale and holds its loudness. */
+   Normalized and gently soft-clipped so every sound is loud for its level, even at low phone volume. */
 function wavUrl(kind,seconds){
   const n=Math.round(seconds*RATE), buf=new Float32Array(n);
   chimeInto(buf,kind);
-  const m=Math.min(n,RATE*5); let peak=0;
+  const m=Math.min(n,Math.round((CHIME_LEN[kind]||3)*RATE)); let peak=0;
   for(let i=0;i<m;i++)peak=Math.max(peak,Math.abs(buf[i]));
-  const DRIVE=3, norm=Math.tanh(DRIVE);
+  const DRIVE=1.6, norm=Math.tanh(DRIVE);
   if(peak)for(let i=0;i<m;i++)buf[i]=Math.tanh(DRIVE*buf[i]/peak)/norm;
-  const sc=0.995, ab=new ArrayBuffer(44+n*2), v=new DataView(ab);
-  const str=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
+  /* Roll off everything above ~1.6 kHz (two gentle passes) so no sound can turn shrill. */
+  const a=1-Math.exp(-2*Math.PI*1600/RATE); let y1=0,y2=0;
+  for(let i=0;i<n;i++){y1+=a*(buf[i]-y1);y2+=a*(y1-y2);buf[i]=y2;}
+  let p2=0;for(let i=0;i<m;i++)p2=Math.max(p2,Math.abs(buf[i]));
+  if(p2)for(let i=0;i<m;i++)buf[i]/=p2;
+  const sc=0.97, ab=new ArrayBuffer(44+n*2), v=new DataView(ab);
+  const str=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
   str(0,'RIFF');v.setUint32(4,36+n*2,true);str(8,'WAVE');str(12,'fmt ');v.setUint32(16,16,true);
   v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,RATE,true);v.setUint32(28,RATE*2,true);
   v.setUint16(32,2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,n*2,true);
@@ -169,10 +189,10 @@ function wavUrl(kind,seconds){
 /* ---------- settings ---------- */
 try{const s=JSON.parse(localStorage.getItem('chime')||'{}');
   if(s.interval)$('interval').value=s.interval;
-  if((s.v||1)>=2){ if(s.sound)$('sound').value=s.sound; if(s.vol!=null)$('vol').value=s.vol; }
-  // Settings saved before v2 move to the loudest sound at full volume.
+  if((s.v||1)>=3){ if(s.sound)$('sound').value=s.sound; }
+  if(s.vol!=null)$('vol').value=s.vol;   // older saved sounds are retired; they move to Marimba
 }catch(e){}
-function save(){try{localStorage.setItem('chime',JSON.stringify({v:2,interval:$('interval').value,sound:$('sound').value,vol:$('vol').value}))}catch(e){}}
+function save(){try{localStorage.setItem('chime',JSON.stringify({v:3,interval:$('interval').value,sound:$('sound').value,vol:$('vol').value}))}catch(e){}}
 const fmt=s=>{s=Math.max(0,Math.ceil(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 let L=150;
 function readInterval(){let v=parseInt($('interval').value,10);if(!(v>=10))v=10;if(v>600)v=600;$('interval').value=v;L=v;$('lblInt').textContent=fmt(v);}
